@@ -18,6 +18,7 @@ Use Yashima when a Swift app repeatedly generates local deterministic artifacts 
 - [Adoption Measurement](https://github.com/KoichiroKAMADA/Yashima/blob/main/Documentation/AdoptionMeasurement.md): How to measure repeated local generation avoided by Yashima in an app.
 - [FAQ](https://github.com/KoichiroKAMADA/Yashima/blob/main/Documentation/FAQ.md): Quick answers for adoption, cache identity, UI lifecycle cancellation, and support channels.
 - [Changelog](https://github.com/KoichiroKAMADA/Yashima/blob/main/CHANGELOG.md): Release history and unreleased changes.
+- [1.0.1 Release Notes](https://github.com/KoichiroKAMADA/Yashima/blob/main/Documentation/ReleaseNotes/1.0.1.md): Fixes for cache-only lookups that overlap generation.
 - [1.0.0 Release Notes](https://github.com/KoichiroKAMADA/Yashima/blob/main/Documentation/ReleaseNotes/1.0.0.md): First stable API release highlights and install snippet.
 - [Announcement Kit](https://github.com/KoichiroKAMADA/Yashima/blob/main/Documentation/AnnouncementKit.md): Public-safe pitch copy, claim boundaries, quantitative-summary template, and comment-reply seeds.
 

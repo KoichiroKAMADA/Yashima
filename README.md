@@ -73,7 +73,7 @@ For `Package.swift`, use the stable 1.x release line:
 dependencies: [
     .package(
         url: "https://github.com/KoichiroKAMADA/Yashima.git",
-        .upToNextMajor(from: "1.0.0")
+        .upToNextMajor(from: "1.0.1")
     ),
 ]
 ```
@@ -141,7 +141,7 @@ Report:
 3. What cache keys and codecs should be used.
 4. What should not be cached with Yashima.
 5. The main risks: stale cache keys, privacy-sensitive data, disk usage, and cancellation behavior.
-6. A minimal Swift Package Manager integration plan using version 1.0.0.
+6. A minimal Swift Package Manager integration plan using version 1.0.1.
 
 Do not add the dependency or edit code yet. First explain the expected benefit,
 risks, and smallest safe integration plan.

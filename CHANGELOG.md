@@ -7,6 +7,8 @@ and Yashima uses semantic Git tags for releases.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-27
+
 ### Added
 
 - English and Japanese announcement kits with launch gates, pitch copy, claim
@@ -19,8 +21,21 @@ and Yashima uses semantic Git tags for releases.
 
 - Benchmark harness now prints reproducibility environment details and frames
   measurements around repeated local generation avoided by Yashima.
-- Bug report form now uses the stable `1.0.0` release line in its version
+- Bug report form now uses the current stable release in its version
   placeholder.
+- README installation and AI-agent planning examples now point at `1.0.1`.
+
+### Fixed
+
+- `value`, `refresh`, and optional generation no longer fail with
+  `YCache.Error.cacheMiss`, or return an existing value without regenerating it,
+  when they overlap a `valueIfCached` or `.cacheOnly` lookup for the same entry.
+- `valueIfCached` and `.cacheOnly` lookups no longer wait for a generation that is
+  already running; they return the currently cached value or a miss.
+- A storage read that overlaps a newer write no longer replaces the newer value
+  in memory.
+- A memory lookup that overlaps a write no longer reports a false
+  `YCache.Error.valueTypeMismatch`.
 
 ## [1.0.0] - 2026-07-07
 
@@ -123,7 +138,8 @@ and Yashima uses semantic Git tags for releases.
   storage store, public `YCache` API, tests, CI, MIT license, and initial public
   documentation.
 
-[Unreleased]: https://github.com/KoichiroKAMADA/Yashima/compare/1.0.0...HEAD
+[Unreleased]: https://github.com/KoichiroKAMADA/Yashima/compare/1.0.1...HEAD
+[1.0.1]: https://github.com/KoichiroKAMADA/Yashima/compare/1.0.0...1.0.1
 [1.0.0]: https://github.com/KoichiroKAMADA/Yashima/compare/0.5.0...1.0.0
 [0.5.0]: https://github.com/KoichiroKAMADA/Yashima/releases/tag/0.5.0
 [0.4.0]: https://github.com/KoichiroKAMADA/Yashima/releases/tag/0.4.0
