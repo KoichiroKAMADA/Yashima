@@ -34,6 +34,8 @@ and Yashima uses semantic Git tags for releases.
   already running; they return the currently cached value or a miss.
 - A storage read that overlaps a newer write no longer replaces the newer value
   in memory.
+- A lookup that fails to decode a stored entry no longer removes a newer entry
+  stored in the meantime.
 - A memory lookup that overlaps a write no longer reports a false
   `YCache.Error.valueTypeMismatch`.
 

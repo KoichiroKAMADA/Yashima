@@ -110,6 +110,18 @@ actor StorageCacheStore {
         return existed
     }
 
+    /// Removes the entry the caller read, but keeps one stored after that read.
+    func removeValue(
+        for identity: CacheEntryIdentity,
+        ifStillMatching readMetadata: StoredCacheEntryMetadata
+    ) throws {
+        guard try metadata(for: identity)?.contentDigest == readMetadata.contentDigest else {
+            return
+        }
+
+        try removeEntryFiles(at: location(for: identity))
+    }
+
     func removeAll() throws {
         try removeManagedDirectories()
     }

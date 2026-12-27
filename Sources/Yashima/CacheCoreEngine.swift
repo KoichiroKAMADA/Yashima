@@ -638,7 +638,7 @@ private extension CacheCoreEngine {
         do {
             value = try codec.decode(stored.data)
         } catch {
-            _ = try? await storage.removeValue(for: identity)
+            try? await storage.removeValue(for: identity, ifStillMatching: stored.metadata)
             if options.readFailurePolicy.treatsReadFailureAsMiss {
                 return nil
             }

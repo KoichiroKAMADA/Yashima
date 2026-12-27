@@ -755,6 +755,47 @@ func coreEngineRemovalDuringGenerationKeepsGenerationSingleFlight(removesAll: Bo
     }
 }
 
+@Test(arguments: [CacheSingleFlightPolicy.share, .cancelWhenNoWaiters])
+func coreEngineDecodeFailureRemovesOnlyTheEntryItRead(policy: CacheSingleFlightPolicy) async throws {
+    try await withCoreEngine { engine, _, storage, _ in
+        let key = coreKey("decode-failure-during-generation")
+        let decode = DecodeGate()
+        let codec = FirstDecodeGatedFailingCodec(gate: decode)
+        let identity = CacheEntryIdentity(key: key, codec: codec)
+        let lookupOptions = CacheCoreOptions(lookupPolicy: .cacheOnly, singleFlightPolicy: policy)
+        try await storage.store(Data("undecodable".utf8), for: identity)
+
+        let lookup = Task {
+            try await engine.resolve(for: key, codec: codec, options: lookupOptions) {
+                "should-not-run"
+            }
+        }
+        while !decode.isWaiting {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        let generated = try await engine.resolve(for: key, codec: codec, options: .init(singleFlightPolicy: policy)) {
+            "generated"
+        }
+        decode.open()
+
+        await #expect(throws: CacheCoreError.cacheMiss) {
+            try await lookup.value
+        }
+        #expect(generated.value == "generated")
+        #expect(try await storage.loadData(for: identity)?.data == Data("generated".utf8))
+
+        // Without a newer entry, the undecodable one is still removed.
+        try await engine.removeAll()
+        try await storage.store(Data("undecodable".utf8), for: identity)
+        await #expect(throws: CacheCoreError.cacheMiss) {
+            try await engine.resolve(for: key, codec: codec, options: lookupOptions) {
+                "should-not-run"
+            }
+        }
+        #expect(try await storage.loadData(for: identity) == nil)
+    }
+}
+
 @Test func coreEngineTreatsCorruptedStorageAsMissByDefault() async throws {
     try await withCoreEngine { engine, _, storage, _ in
         let key = coreKey("corrupted-storage-as-miss")
@@ -896,6 +937,27 @@ private struct UTF8StringCodec: CacheCodec {
 
     func decode(_ data: Data) throws -> String {
         String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// Fails to decode "undecodable", pausing only the first attempt.
+private struct FirstDecodeGatedFailingCodec: CacheCodec {
+    var identifier = "first-decode-gated-failing-v1"
+    var gate: DecodeGate
+
+    func encode(_ value: String) throws -> Data {
+        Data(value.utf8)
+    }
+
+    func decode(_ data: Data) throws -> String {
+        let value = String(decoding: data, as: UTF8.self)
+        guard value == "undecodable" else {
+            return value
+        }
+        if !gate.isWaiting {
+            gate.wait()
+        }
+        throw CoreEngineTestError.decode
     }
 }
 
