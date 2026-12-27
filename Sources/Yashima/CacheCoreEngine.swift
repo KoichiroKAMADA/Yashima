@@ -26,6 +26,7 @@ actor CacheCoreEngine {
         let identity = CacheEntryIdentity(key: key, codec: codec)
         let inFlightIdentity = CacheInFlightIdentity(
             entryIdentity: identity,
+            allowsGeneration: options.lookupPolicy.allowsGeneration,
             policy: options.singleFlightPolicy
         )
 
@@ -455,6 +456,7 @@ private struct AnyCacheCoreResolved: Sendable {
 
 private struct CacheInFlightIdentity: Sendable, Hashable {
     var entryIdentity: CacheEntryIdentity
+    var allowsGeneration: Bool
     var policy: CacheSingleFlightPolicy
 }
 
@@ -584,7 +586,10 @@ private extension CacheCoreEngine {
             )
         }
 
-        if await memory.containsValue(for: identity) {
+        if await memory.containsValue(
+            for: identity,
+            otherThan: CacheCoreMemoryEntry<Value>.self
+        ) {
             throw CacheCoreError.valueTypeMismatch
         }
 
@@ -649,7 +654,7 @@ private extension CacheCoreEngine {
             metadata: metadata
         )
         if options.writePolicy.writesMemory {
-            await memory.put(
+            await memory.putIfAbsent(
                 CacheCoreMemoryEntry(value: value, metadata: metadata),
                 for: identity,
                 cost: memoryCost

@@ -184,6 +184,41 @@ import Yashima
     }
 }
 
+@Test func yCacheValueGeneratesWhenCacheOnlyLookupIsInFlight() async throws {
+    try await withYCache { cache, _ in
+        let codec = PublicUTF8StringCodec()
+
+        for round in 0..<100 {
+            let key = yCacheKey("cache-only-then-value-\(round)")
+            async let lookup = cache.valueIfCached(for: key, codec: codec)
+            async let generated = cache.value(for: key, codec: codec) {
+                "generated"
+            }
+
+            _ = try await lookup
+            #expect(try await generated == "generated")
+        }
+    }
+}
+
+@Test func yCacheRefreshRegeneratesWhenCacheOnlyLookupIsInFlight() async throws {
+    try await withYCache { cache, _ in
+        let codec = PublicUTF8StringCodec()
+
+        for round in 0..<100 {
+            let key = yCacheKey("cache-only-then-refresh-\(round)")
+            try await cache.store("cached", for: key, codec: codec)
+            async let lookup = cache.valueIfCached(for: key, codec: codec)
+            async let refreshed = cache.refresh(for: key, codec: codec) {
+                "refreshed"
+            }
+
+            _ = try await lookup
+            #expect(try await refreshed == "refreshed")
+        }
+    }
+}
+
 @Test func yCachePutInMemoryDoesNotPersistToStorage() async throws {
     try await withYCache { cache, rootDirectory in
         let key = yCacheKey("put-in-memory")

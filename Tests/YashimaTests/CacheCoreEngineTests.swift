@@ -339,6 +339,279 @@ import Testing
     }
 }
 
+@Test(arguments: [CacheSingleFlightPolicy.share, .cancelWhenNoWaiters])
+func coreEngineCacheOnlyLookupDoesNotWaitForInFlightGeneration(
+    policy: CacheSingleFlightPolicy
+) async throws {
+    try await withCoreEngine { engine, _, _, _ in
+        let key = coreKey("cache-only-during-generation")
+        let codec = UTF8StringCodec()
+        let counter = CallCounter()
+        let gate = AsyncGate()
+
+        let producer = Task {
+            try await engine.resolve(for: key, codec: codec, options: .init(singleFlightPolicy: policy)) {
+                await counter.increment()
+                await gate.wait()
+                return "generated"
+            }
+        }
+        await counter.waitUntil(1)
+
+        let timeout = openAfterTimeout(gate)
+        await #expect(throws: CacheCoreError.cacheMiss) {
+            try await engine.resolve(
+                for: key,
+                codec: codec,
+                options: .init(lookupPolicy: .cacheOnly, singleFlightPolicy: policy)
+            ) {
+                "should-not-run"
+            }
+        }
+        timeout.cancel()
+        await gate.open()
+
+        let generated = try await producer.value
+        #expect(generated.value == "generated")
+        #expect(await counter.count == 1)
+    }
+}
+
+@Test func coreEngineCacheOnlyLookupReturnsExistingValueDuringRefresh() async throws {
+    try await withCoreEngine { engine, _, _, _ in
+        let key = coreKey("cache-only-during-refresh")
+        let codec = UTF8StringCodec()
+        let counter = CallCounter()
+        let gate = AsyncGate()
+        try await engine.store("old", for: key, codec: codec)
+
+        let refresh = Task {
+            try await engine.resolve(for: key, codec: codec, options: .init(lookupPolicy: .refresh)) {
+                await counter.increment()
+                await gate.wait()
+                return "new"
+            }
+        }
+        await counter.waitUntil(1)
+
+        let timeout = openAfterTimeout(gate)
+        let lookup = try await engine.resolve(for: key, codec: codec, options: .init(lookupPolicy: .cacheOnly)) {
+            "should-not-run"
+        }
+        timeout.cancel()
+        await gate.open()
+
+        #expect(lookup.value == "old")
+        #expect(try await refresh.value.value == "new")
+        #expect(try await engine.peekMemory(for: key, codec: codec)?.value == "new")
+    }
+}
+
+@Test func coreEngineStorageReadDoesNotOverwriteNewerMemoryValue() async throws {
+    try await withCoreEngine { engine, _, storage, _ in
+        let key = coreKey("promotion-during-refresh")
+        let decode = DecodeGate()
+        let codec = GatedDecodeStringCodec(gate: decode)
+        try await storage.store(Data("old".utf8), for: CacheEntryIdentity(key: key, codec: codec))
+
+        let lookup = Task {
+            try await engine.resolve(for: key, codec: codec, options: .init(lookupPolicy: .cacheOnly)) {
+                "should-not-run"
+            }
+        }
+        while !decode.isWaiting {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        // A plain store overlaps a storage read the same way a refresh does.
+        try await engine.store("new", for: key, codec: codec)
+        decode.open()
+
+        #expect(try await lookup.value.value == "old")
+        #expect(try await engine.peekMemory(for: key, codec: codec)?.value == "new")
+    }
+}
+
+@Test func coreEngineMemoryLookupDuringStoreIsNotATypeMismatch() async throws {
+    try await withCoreEngine { engine, _, _, _ in
+        let codec = UTF8StringCodec()
+
+        // Many keys at once keep the memory store busy enough to interleave its calls.
+        for batch in 0..<20 {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for index in 0..<100 {
+                    let key = coreKey("lookup-during-store-\(batch)-\(index)")
+                    for caller in 0..<6 {
+                        group.addTask {
+                            if caller == 3 {
+                                try await engine.store(
+                                    "value",
+                                    for: key,
+                                    codec: codec,
+                                    options: .init(writePolicy: .memoryOnly)
+                                )
+                            } else {
+                                _ = try await engine.peekMemory(for: key, codec: codec)
+                            }
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+        }
+    }
+}
+
+@Test func coreEngineMixedCacheOnlyLookupsKeepGenerationSingleFlight() async throws {
+    try await withCoreEngine { engine, memory, storage, _ in
+        let codec = UTF8StringCodec()
+
+        for round in 0..<50 {
+            let key = coreKey("mixed-lookups-\(round)")
+            let counter = CallCounter()
+
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for index in 0..<20 {
+                    group.addTask {
+                        if index.isMultiple(of: 2) {
+                            let resolved = try await engine.resolve(for: key, codec: codec) {
+                                await counter.increment()
+                                return "generated"
+                            }
+                            #expect(resolved.value == "generated")
+                        } else {
+                            do {
+                                let resolved = try await engine.resolve(
+                                    for: key,
+                                    codec: codec,
+                                    options: .init(lookupPolicy: .cacheOnly)
+                                ) {
+                                    "should-not-run"
+                                }
+                                #expect(resolved.value == "generated")
+                            } catch CacheCoreError.cacheMiss {
+                            }
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+
+            let identity = CacheEntryIdentity(key: key, codec: codec)
+            #expect(await counter.count == 1)
+            #expect(await memory.containsValue(for: identity))
+            #expect(try await storage.loadData(for: identity)?.data == Data("generated".utf8))
+        }
+    }
+}
+
+@Test func coreEngineSharesGeneratorFailureAndAllowsRegeneration() async throws {
+    try await withCoreEngine { engine, _, _, _ in
+        let key = coreKey("shared-failure")
+        let codec = UTF8StringCodec()
+        let counter = CallCounter()
+        let gate = AsyncGate()
+
+        let waiters = (0..<5).map { _ in
+            Task {
+                try await engine.resolve(for: key, codec: codec) {
+                    await counter.increment()
+                    await gate.wait()
+                    throw CoreEngineTestError.generator
+                }
+            }
+        }
+        await counter.waitUntil(1)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await gate.open()
+
+        for waiter in waiters {
+            await #expect(throws: CoreEngineTestError.generator) {
+                try await waiter.value
+            }
+        }
+        #expect(await counter.count == 1)
+
+        let regenerated = try await engine.resolve(for: key, codec: codec) {
+            "regenerated"
+        }
+        #expect(regenerated.value == "regenerated")
+    }
+}
+
+@Test func coreEngineSharedProducerFinishesAfterItsOnlyWaiterIsCancelled() async throws {
+    try await withCoreEngine { engine, memory, storage, _ in
+        let key = coreKey("share-cancelled-waiter")
+        let codec = UTF8StringCodec()
+        let identity = CacheEntryIdentity(key: key, codec: codec)
+        let counter = CallCounter()
+        let gate = AsyncGate()
+
+        let cancelled = Task {
+            try await engine.resolve(for: key, codec: codec) {
+                await counter.increment()
+                await gate.wait()
+                return "generated"
+            }
+        }
+        await counter.waitUntil(1)
+        cancelled.cancel()
+        await expectCancellation(from: cancelled)
+
+        async let joined = engine.resolve(for: key, codec: codec) {
+            await counter.increment()
+            return "should-not-run"
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await gate.open()
+
+        #expect(try await joined.value == "generated")
+        #expect(await counter.count == 1)
+        #expect(await memory.containsValue(for: identity))
+        #expect(try await storage.loadData(for: identity) != nil)
+    }
+}
+
+@Test(arguments: [false, true])
+func coreEngineRemovalDuringGenerationKeepsGenerationSingleFlight(removesAll: Bool) async throws {
+    try await withCoreEngine { engine, memory, storage, _ in
+        let key = coreKey("remove-during-generation")
+        let codec = UTF8StringCodec()
+        let identity = CacheEntryIdentity(key: key, codec: codec)
+        let counter = CallCounter()
+        let gate = AsyncGate()
+
+        let first = Task {
+            try await engine.resolve(for: key, codec: codec) {
+                await counter.increment()
+                await gate.wait()
+                return "generated"
+            }
+        }
+        await counter.waitUntil(1)
+        if removesAll {
+            try await engine.removeAll()
+        } else {
+            try await engine.remove(for: key, codec: codec)
+        }
+
+        async let second = engine.resolve(for: key, codec: codec) {
+            await counter.increment()
+            return "should-not-run"
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await gate.open()
+
+        #expect(try await first.value.value == "generated")
+        #expect(try await second.value == "generated")
+        #expect(await counter.count == 1)
+        #expect(await memory.containsValue(for: identity))
+        #expect(try await storage.loadData(for: identity) != nil)
+
+        try await engine.remove(for: key, codec: codec)
+        #expect(try await !engine.contains(for: key, codec: codec))
+    }
+}
+
 @Test func coreEngineRefreshPolicyBypassesExistingCache() async throws {
     try await withCoreEngine { engine, _, _, _ in
         let key = coreKey("refresh")
@@ -626,6 +899,47 @@ private struct UTF8StringCodec: CacheCodec {
     }
 }
 
+private struct GatedDecodeStringCodec: CacheCodec {
+    var identifier = "gated-decode-string-v1"
+    var gate: DecodeGate
+
+    func encode(_ value: String) throws -> Data {
+        Data(value.utf8)
+    }
+
+    func decode(_ data: Data) throws -> String {
+        gate.wait()
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// `CacheCodec.decode` is synchronous, so pausing it needs a blocking gate.
+private final class DecodeGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var isOpen = false
+    private var hasWaiter = false
+
+    var isWaiting: Bool {
+        condition.withLock { hasWaiter }
+    }
+
+    func wait() {
+        condition.withLock {
+            hasWaiter = true
+            while !isOpen {
+                condition.wait()
+            }
+        }
+    }
+
+    func open() {
+        condition.withLock {
+            isOpen = true
+            condition.broadcast()
+        }
+    }
+}
+
 private struct ThrowingEncodeStringCodec: CacheCodec {
     var identifier = "throwing-encode-string-v1"
 
@@ -783,6 +1097,14 @@ private func withCoreEngine<T>(
     }
 
     return try await operation(engine, memory, storage, rootDirectory)
+}
+
+/// Keeps a lookup that wrongly waits for the generator from hanging the test.
+private func openAfterTimeout(_ gate: AsyncGate) -> Task<Void, any Error> {
+    Task {
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        await gate.open()
+    }
 }
 
 private func coreKey(_ name: String) -> CacheKey {

@@ -209,6 +209,10 @@ and sharing policy share generation work:
 - `.disabled` skips in-flight sharing so each caller performs its own lookup and
   generation path.
 
+`.cacheOnly` lookups never share in-flight work with callers that may generate.
+They return the currently cached value or a cache miss without waiting for a
+running generator.
+
 Generator closures should be cancellation-aware when using
 `.cancelWhenNoWaiters`. Yashima can cancel the producer task and avoid storing a
 cancelled result, but long-running renderers still need to check cancellation or

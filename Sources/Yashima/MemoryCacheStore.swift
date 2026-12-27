@@ -29,6 +29,19 @@ actor MemoryCacheStore {
         entries[identity] != nil
     }
 
+    /// Checks presence and type together, so a value stored right after a missed
+    /// `peek` is not reported as a mismatch.
+    func containsValue<Value: Sendable>(
+        for identity: CacheEntryIdentity,
+        otherThan type: Value.Type
+    ) -> Bool {
+        guard let entry = entries[identity] else {
+            return false
+        }
+
+        return !(entry.value is Value)
+    }
+
     func peekMetadata(for identity: CacheEntryIdentity) -> CacheCoreMetadata? {
         guard let entry = entries[identity],
               let value = entry.value as? any CacheCoreMemoryMetadataProviding
@@ -59,6 +72,19 @@ actor MemoryCacheStore {
         totalCost += cost
 
         return trimToLimits()
+    }
+
+    /// Keeps a value written while the caller was reading an older one from storage.
+    func putIfAbsent<Value: Sendable>(
+        _ value: Value,
+        for identity: CacheEntryIdentity,
+        cost: Int
+    ) {
+        guard entries[identity] == nil else {
+            return
+        }
+
+        put(value, for: identity, cost: cost)
     }
 
     @discardableResult
