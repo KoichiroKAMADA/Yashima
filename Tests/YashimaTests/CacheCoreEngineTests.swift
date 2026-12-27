@@ -407,30 +407,6 @@ func coreEngineCacheOnlyLookupDoesNotWaitForInFlightGeneration(
     }
 }
 
-@Test func coreEngineStorageReadDoesNotOverwriteNewerMemoryValue() async throws {
-    try await withCoreEngine { engine, _, storage, _ in
-        let key = coreKey("promotion-during-refresh")
-        let decode = DecodeGate()
-        let codec = GatedDecodeStringCodec(gate: decode)
-        try await storage.store(Data("old".utf8), for: CacheEntryIdentity(key: key, codec: codec))
-
-        let lookup = Task {
-            try await engine.resolve(for: key, codec: codec, options: .init(lookupPolicy: .cacheOnly)) {
-                "should-not-run"
-            }
-        }
-        while !decode.isWaiting {
-            try await Task.sleep(nanoseconds: 1_000_000)
-        }
-        // A plain store overlaps a storage read the same way a refresh does.
-        try await engine.store("new", for: key, codec: codec)
-        decode.open()
-
-        #expect(try await lookup.value.value == "old")
-        #expect(try await engine.peekMemory(for: key, codec: codec)?.value == "new")
-    }
-}
-
 @Test func coreEngineMemoryLookupDuringStoreIsNotATypeMismatch() async throws {
     try await withCoreEngine { engine, _, _, _ in
         let codec = UTF8StringCodec()
@@ -755,47 +731,6 @@ func coreEngineRemovalDuringGenerationKeepsGenerationSingleFlight(removesAll: Bo
     }
 }
 
-@Test(arguments: [CacheSingleFlightPolicy.share, .cancelWhenNoWaiters])
-func coreEngineDecodeFailureRemovesOnlyTheEntryItRead(policy: CacheSingleFlightPolicy) async throws {
-    try await withCoreEngine { engine, _, storage, _ in
-        let key = coreKey("decode-failure-during-generation")
-        let decode = DecodeGate()
-        let codec = FirstDecodeGatedFailingCodec(gate: decode)
-        let identity = CacheEntryIdentity(key: key, codec: codec)
-        let lookupOptions = CacheCoreOptions(lookupPolicy: .cacheOnly, singleFlightPolicy: policy)
-        try await storage.store(Data("undecodable".utf8), for: identity)
-
-        let lookup = Task {
-            try await engine.resolve(for: key, codec: codec, options: lookupOptions) {
-                "should-not-run"
-            }
-        }
-        while !decode.isWaiting {
-            try await Task.sleep(nanoseconds: 1_000_000)
-        }
-        let generated = try await engine.resolve(for: key, codec: codec, options: .init(singleFlightPolicy: policy)) {
-            "generated"
-        }
-        decode.open()
-
-        await #expect(throws: CacheCoreError.cacheMiss) {
-            try await lookup.value
-        }
-        #expect(generated.value == "generated")
-        #expect(try await storage.loadData(for: identity)?.data == Data("generated".utf8))
-
-        // Without a newer entry, the undecodable one is still removed.
-        try await engine.removeAll()
-        try await storage.store(Data("undecodable".utf8), for: identity)
-        await #expect(throws: CacheCoreError.cacheMiss) {
-            try await engine.resolve(for: key, codec: codec, options: lookupOptions) {
-                "should-not-run"
-            }
-        }
-        #expect(try await storage.loadData(for: identity) == nil)
-    }
-}
-
 @Test func coreEngineTreatsCorruptedStorageAsMissByDefault() async throws {
     try await withCoreEngine { engine, _, storage, _ in
         let key = coreKey("corrupted-storage-as-miss")
@@ -924,6 +859,76 @@ func coreEngineDecodeFailureRemovesOnlyTheEntryItRead(policy: CacheSingleFlightP
             }
             Issue.record("Expected encode failure not to cache value.")
         } catch CacheCoreError.cacheMiss {
+        }
+    }
+}
+
+/// These tests block a thread inside `decode`. Running them one at a time leaves
+/// threads free to unblock it on machines with few cores.
+@Suite(.serialized)
+struct CoreEngineBlockedDecodeTests {
+    @Test func coreEngineStorageReadDoesNotOverwriteNewerMemoryValue() async throws {
+        try await withCoreEngine { engine, _, storage, _ in
+            let key = coreKey("promotion-during-refresh")
+            let decode = DecodeGate()
+            let codec = GatedDecodeStringCodec(gate: decode)
+            try await storage.store(Data("old".utf8), for: CacheEntryIdentity(key: key, codec: codec))
+
+            let lookup = Task {
+                try await engine.resolve(for: key, codec: codec, options: .init(lookupPolicy: .cacheOnly)) {
+                    "should-not-run"
+                }
+            }
+            while !decode.isWaiting {
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            // A plain store overlaps a storage read the same way a refresh does.
+            try await engine.store("new", for: key, codec: codec)
+            decode.open()
+
+            #expect(try await lookup.value.value == "old")
+            #expect(try await engine.peekMemory(for: key, codec: codec)?.value == "new")
+        }
+    }
+
+    @Test(arguments: [CacheSingleFlightPolicy.share, .cancelWhenNoWaiters])
+    func coreEngineDecodeFailureRemovesOnlyTheEntryItRead(policy: CacheSingleFlightPolicy) async throws {
+        try await withCoreEngine { engine, _, storage, _ in
+            let key = coreKey("decode-failure-during-generation")
+            let decode = DecodeGate()
+            let codec = FirstDecodeGatedFailingCodec(gate: decode)
+            let identity = CacheEntryIdentity(key: key, codec: codec)
+            let lookupOptions = CacheCoreOptions(lookupPolicy: .cacheOnly, singleFlightPolicy: policy)
+            try await storage.store(Data("undecodable".utf8), for: identity)
+
+            let lookup = Task {
+                try await engine.resolve(for: key, codec: codec, options: lookupOptions) {
+                    "should-not-run"
+                }
+            }
+            while !decode.isWaiting {
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            let generated = try await engine.resolve(for: key, codec: codec, options: .init(singleFlightPolicy: policy)) {
+                "generated"
+            }
+            decode.open()
+
+            await #expect(throws: CacheCoreError.cacheMiss) {
+                try await lookup.value
+            }
+            #expect(generated.value == "generated")
+            #expect(try await storage.loadData(for: identity)?.data == Data("generated".utf8))
+
+            // Without a newer entry, the undecodable one is still removed.
+            try await engine.removeAll()
+            try await storage.store(Data("undecodable".utf8), for: identity)
+            await #expect(throws: CacheCoreError.cacheMiss) {
+                try await engine.resolve(for: key, codec: codec, options: lookupOptions) {
+                    "should-not-run"
+                }
+            }
+            #expect(try await storage.loadData(for: identity) == nil)
         }
     }
 }
